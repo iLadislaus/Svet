@@ -70,10 +70,28 @@ export function renderGraph(a, fact, dayIndex = 0, factAt = null) {
 }
 
 export function graphButtons(a, dayIndex) {
-  return [[
+  const rows = [[
     { text: dayIndex === 0 ? "• Сегодня" : "Сегодня", callback_data: `g:${a.id}:0` },
     { text: dayIndex === 1 ? "• Завтра" : "Завтра", callback_data: `g:${a.id}:1` },
   ]];
+  if (a.allGroups.length > 1) rows.push([{ text: "🔀 Сменить очередь", callback_data: `cq:${a.id}:g` }]);
+  return rows;
+}
+
+// Вопрос «за какой очередью следить»; кнопки по две в ряд + «все»
+export function queuePrompt(groups) {
+  const two = groups.length === 2;
+  return `<i>На этом доме ${two ? "две очереди" : "несколько очередей"}.\nЗа какой следить?</i>`;
+}
+
+export function queueButtons(groups, data, current) {
+  const mark = (v) => (v === current ? " ✓" : "");
+  const rows = [];
+  for (let i = 0; i < groups.length; i += 2) {
+    rows.push(groups.slice(i, i + 2).map((g) => ({ text: `${groupEmoji(g)} очередь${mark(g)}`, callback_data: data(g) })));
+  }
+  rows.push([{ text: `👀 Следить за ${groups.length === 2 ? "обеими" : "всеми"}${mark(null)}`, callback_data: data("all") }]);
+  return rows;
 }
 
 // Сводка дня для уведомления об изменении графика — по каждой очереди

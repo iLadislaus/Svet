@@ -23,6 +23,7 @@ const SCHEMA = [
     street TEXT NOT NULL,
     house TEXT NOT NULL,
     groups TEXT NOT NULL,
+    watch TEXT,
     created_at INTEGER
   )`,
   `CREATE INDEX IF NOT EXISTS idx_addr_chat ON addresses(chat_id)`,
@@ -34,6 +35,15 @@ let ready = false;
 export async function ensureSchema(env) {
   if (ready) return;
   await env.DB.batch(SCHEMA.map((s) => env.DB.prepare(s)));
+  // Миграция: выбранная очередь (NULL — следим за всеми очередями дома)
+  const { results } = await env.DB.prepare("PRAGMA table_info(addresses)").all();
+  if (!results.some((c) => c.name === "watch")) {
+    try {
+      await env.DB.prepare("ALTER TABLE addresses ADD COLUMN watch TEXT").run();
+    } catch (e) {
+      if (!String(e).includes("duplicate column")) throw e; // параллельный запрос уже добавил
+    }
+  }
   ready = true;
 }
 
@@ -95,20 +105,31 @@ export async function updateUser(env, chatId, fields) {
     .bind(...keys.map((k) => fields[k]), chatId).run();
 }
 
+// groups — очереди, за которыми следим; allGroups — все очереди дома по данным ДТЕК
+function toAddress(row) {
+  const allGroups = JSON.parse(row.groups);
+  const watch = allGroups.includes(row.watch) ? row.watch : null;
+  return { ...row, allGroups, watch, groups: watch ? [watch] : allGroups };
+}
+
+export async function setWatch(env, chatId, id, watch) {
+  await env.DB.prepare("UPDATE addresses SET watch = ? WHERE chat_id = ? AND id = ?").bind(watch, chatId, id).run();
+}
+
 export async function listAddresses(env, chatId) {
   const { results } = await env.DB.prepare("SELECT * FROM addresses WHERE chat_id = ? ORDER BY id").bind(chatId).all();
-  return results.map((a) => ({ ...a, groups: JSON.parse(a.groups) }));
+  return results.map(toAddress);
 }
 
 export async function getAddress(env, chatId, id) {
   const a = await env.DB.prepare("SELECT * FROM addresses WHERE chat_id = ? AND id = ?").bind(chatId, id).first();
-  return a ? { ...a, groups: JSON.parse(a.groups) } : null;
+  return a ? toAddress(a) : null;
 }
 
 export async function addAddress(env, chatId, a) {
   const r = await env.DB.prepare(
-    "INSERT INTO addresses (chat_id, name, city, street, house, groups, created_at) VALUES (?, ?, ?, ?, ?, ?, ?)"
-  ).bind(chatId, a.name, a.city, a.street, a.house, JSON.stringify(a.groups), now()).run();
+    "INSERT INTO addresses (chat_id, name, city, street, house, groups, watch, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)"
+  ).bind(chatId, a.name, a.city, a.street, a.house, JSON.stringify(a.groups), a.watch || null, now()).run();
   return r.meta.last_row_id;
 }
 
@@ -121,7 +142,7 @@ export async function allAddressesWithUsers(env) {
     `SELECT a.*, u.lead_off, u.lead_on, u.notify_emergency, u.notify_changes, u.quiet_from, u.quiet_to
      FROM addresses a JOIN users u ON u.chat_id = a.chat_id`
   ).all();
-  return results.map((a) => ({ ...a, groups: JSON.parse(a.groups) }));
+  return results.map(toAddress);
 }
 
 // true, если ключ новый (уведомление ещё не отправляли)
