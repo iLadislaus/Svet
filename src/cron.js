@@ -85,14 +85,20 @@ export async function runCron(env) {
           if (!h) continue;
           // очередь дома могла смениться
           const groups = h.sub_type_reason || [];
-          if (groups.length && JSON.stringify(groups) !== JSON.stringify(a.groups)) {
-            const was = a.groups.map(groupLabel).join(", ") || "—";
-            await env.DB.prepare("UPDATE addresses SET groups = ? WHERE id = ?").bind(JSON.stringify(groups), a.id).run();
-            if (a.notify_changes) {
+          if (groups.length && JSON.stringify(groups) !== JSON.stringify(a.allGroups)) {
+            const was = a.allGroups.map(groupLabel).join(", ") || "—";
+            // выбранная очередь пропала у дома — снова следим за всеми и предупреждаем
+            const lost = a.watch && !groups.includes(a.watch) ? a.watch : null;
+            const watch = lost ? null : a.watch;
+            await env.DB.prepare("UPDATE addresses SET groups = ?, watch = ? WHERE id = ?").bind(JSON.stringify(groups), watch, a.id).run();
+            a.allGroups = groups;
+            a.watch = watch;
+            a.groups = watch ? [watch] : groups;
+            if (a.notify_changes || lost) {
+              const note = lost ? `\n\nВыбранной ${groupEmoji(lost)} очереди у дома больше нет — слежу за всеми. Выбрать другую: /addresses` : "";
               await notify(a, `grp|${a.id}|${groups.join(",")}`,
-                `🔁 <b>${esc(a.name)}</b> — очередь изменилась\n\n<i>была ${was} → стала ${groups.map(groupLabel).join(", ")}</i>`);
+                `🔁 <b>${esc(a.name)}</b> — очередь изменилась\n\n<i>была ${was} → стала ${groups.map(groupLabel).join(", ")}</i>${note}`);
             }
-            a.groups = groups;
           }
           const stateKey = `out:${a.city}|${a.street}|${a.house}`;
           if (!houseState.has(stateKey)) {

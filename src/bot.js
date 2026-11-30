@@ -2,11 +2,11 @@
 import { send, edit, tg, esc, inline, NO_KB, ADD_KB } from "./tg.js";
 import {
   getUser, upsertUser, setState, updateUser, listAddresses, getAddress, addAddress, deleteAddress,
-  loadDtek, getCache, setCache,
+  loadDtek, getCache, setCache, setWatch,
 } from "./db.js";
 import { fetchHouses, DEFAULT_CITY } from "./dtek.js";
 import { search } from "./fuzzy.js";
-import { renderGraph, graphButtons, addrShort, groupsEmoji } from "./render.js";
+import { renderGraph, graphButtons, addrShort, groupsEmoji, queuePrompt, queueButtons } from "./render.js";
 import { groupLabel, groupEmoji } from "./schedule.js";
 
 const HELLO =
@@ -56,6 +56,7 @@ export async function handleUpdate(env, update) {
   if (user.state === "add_street" && text) return onStreetText(env, chatId, text, data);
   if (user.state === "add_city" && text) return onCityText(env, chatId, text);
   if (user.state === "add_house" && text) return onHouseText(env, chatId, text, data);
+  if (user.state === "add_queue" && text) return askQueue(env, chatId, data);
   if (user.state === "add_name" && text) return finishAdd(env, chatId, data, text);
   if (user.state === "rename" && text) return updateName(env, chatId, data.id, text);
   return send(env, chatId, "Не понял. Открой <b>Меню</b> слева внизу", NO_KB);
@@ -82,10 +83,12 @@ async function showAddresses(env, chatId, messageId = null) {
 
 async function showAddressCard(env, chatId, messageId, a) {
   const city = a.city !== DEFAULT_CITY ? ` · ${esc(a.city)}` : "";
+  const queueRow = a.allGroups.length > 1 ? [[{ text: "🔀 Сменить очередь", callback_data: `cq:${a.id}:c` }]] : [];
   return edit(env, chatId, messageId,
     `<b>${esc(a.name)}</b>\n\n<i>${addrShort(a)}${city}</i>\n<i>${groupsEmoji(a)} очередь</i>`,
     inline([
       [{ text: "График", callback_data: `gn:${a.id}` }],
+      ...queueRow,
       [{ text: "Переименовать", callback_data: `ren:${a.id}` }, { text: "Удалить", callback_data: `del:${a.id}` }],
       [{ text: "← Назад", callback_data: "addr" }],
     ]));
@@ -176,17 +179,33 @@ async function onHouseText(env, chatId, text, data) {
 
 async function chooseHouse(env, chatId, data, house) {
   const groups = data.houses?.[house] || [];
-  await setState(env, chatId, "add_name", { city: data.city, street: data.street, house, groups });
-  const g = groups.length ? groups.map(groupEmoji).join(", ") + " очередь" : "очередь не указана";
+  const next = { city: data.city, street: data.street, house, groups };
+  if (groups.length > 1) {
+    await setState(env, chatId, "add_queue", next);
+    return askQueue(env, chatId, next);
+  }
+  return askName(env, chatId, next);
+}
+
+function askQueue(env, chatId, data) {
   return send(env, chatId,
-    `<b>${esc(data.street)}, ${esc(house)}</b>\n<i>${g}</i>\n\nКак назвать адрес? Выбери или напиши своё`,
+    `<b>${esc(data.street)}, ${esc(data.house)}</b>\n${queuePrompt(data.groups)}`,
+    inline(queueButtons(data.groups, (g) => `wq:${g}`)));
+}
+
+async function askName(env, chatId, data) {
+  await setState(env, chatId, "add_name", data);
+  const shown = data.watch ? [data.watch] : data.groups;
+  const g = shown.length ? shown.map(groupEmoji).join(", ") + " очередь" : "очередь не указана";
+  return send(env, chatId,
+    `<b>${esc(data.street)}, ${esc(data.house)}</b>\n<i>${g}</i>\n\nКак назвать адрес? Выбери или напиши своё`,
     inline(chunk(["🏠 Дом", "💼 Работа", "👵 Родители", "🏡 Дача"].map((n) => ({ text: n, callback_data: `nm:${n}` })), 2)));
 }
 
 async function finishAdd(env, chatId, data, name) {
   if (!data.street) return send(env, chatId, "Начни заново: /add", NO_KB);
   const clean = name.trim().slice(0, 40);
-  const id = await addAddress(env, chatId, { name: clean, city: data.city, street: data.street, house: data.house, groups: data.groups });
+  const id = await addAddress(env, chatId, { name: clean, city: data.city, street: data.street, house: data.house, groups: data.groups, watch: data.watch });
   await setState(env, chatId, null);
   await setCache(env, `out:${data.city}|${data.street}|${data.house}`, "");
   await send(env, chatId, `✓ Адрес «${esc(clean)}» добавлен`, NO_KB);
@@ -250,7 +269,7 @@ async function onCallback(env, cq) {
   if (!chatId) return;
   const user = (await getUser(env, chatId)) || (await upsertUser(env, chatId, cq.from?.first_name || ""));
   const st = user.state_data ? JSON.parse(user.state_data) : {};
-  const [cmd, a1, a2] = data.split(":");
+  const [cmd, a1, a2, a3] = data.split(":");
 
   switch (cmd) {
     case "add": return startAdd(env, chatId);
@@ -272,6 +291,30 @@ async function onCallback(env, cq) {
     case "hs":
       if (user.state !== "add_house") return;
       return chooseHouse(env, chatId, st, data.slice(3));
+    case "wq": { // выбор очереди при добавлении адреса
+      if (user.state !== "add_queue") return;
+      if (a1 !== "all" && !st.groups.includes(a1)) return;
+      const watch = a1 === "all" ? null : a1;
+      const done = watch ? `✅ Слежу только за ${groupEmoji(watch)} очередью` : "✅ Слежу за всеми очередями дома";
+      await edit(env, chatId, mid, done);
+      return askName(env, chatId, { ...st, watch });
+    }
+    case "cq": { // смена очереди: a2 = g (из графика) или c (из карточки)
+      const a = await getAddress(env, chatId, Number(a1));
+      if (!a || a.allGroups.length < 2) return;
+      const rows = queueButtons(a.allGroups, (g) => `sq:${a.id}:${g}:${a2}`, a.watch);
+      rows.push([{ text: "← Назад", callback_data: a2 === "c" ? `a:${a.id}` : `g:${a.id}:0` }]);
+      return edit(env, chatId, mid, `<b>${esc(a.name)}</b> · ${addrShort(a)}\n\n${queuePrompt(a.allGroups)}`, inline(rows));
+    }
+    case "sq": {
+      let a = await getAddress(env, chatId, Number(a1));
+      if (!a || (a2 !== "all" && !a.allGroups.includes(a2))) return;
+      await setWatch(env, chatId, a.id, a2 === "all" ? null : a2);
+      a = await getAddress(env, chatId, a.id);
+      if (a3 === "c") return showAddressCard(env, chatId, mid, a);
+      const d = await loadDtek(env);
+      return edit(env, chatId, mid, renderGraph(a, d.fact, 0, d.factAt), inline(graphButtons(a, 0)));
+    }
     case "nm":
       if (user.state !== "add_name") return;
       return finishAdd(env, chatId, st, data.slice(3));
