@@ -50,6 +50,15 @@ export async function runCron(env) {
     await env.DB.prepare("DELETE FROM cache WHERE key = 'stale_alert'").run();
   }
 
+  // 🔀 Админу: ДТЕК блокирует прямые запросы, работаем через прокси (один раз на каждое переключение)
+  if (d.fresh && d.via === "proxy" && admin && chats.has(Number(admin))) {
+    const route = (await getCache(env, "dtek_route"))?.value;
+    if (route?.reason) {
+      await notify(chats.get(Number(admin)), `proxy|${route.since}`,
+        `🔀 <b>ДТЕК не пускает бота напрямую</b> — график беру через прокси Google.\n\n<code>${esc(route.reason)}</code>`);
+    }
+  }
+
   // 📅 Изменения графика: сравниваем хэши с прошлой проверкой при любых новых данных
   // (данные мог скачать и запрос пользователя, поэтому от d.fresh не зависим)
   {

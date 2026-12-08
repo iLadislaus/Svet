@@ -1,5 +1,6 @@
 // ⚡ Svet — Telegram-бот отключений света (Одесса, ДТЕК Одеські електромережі)
-import { ensureSchema, loadDtek } from "./db.js";
+import { ensureSchema, loadDtek, getCache } from "./db.js";
+import { pingProxy } from "./dtek.js";
 import { handleUpdate } from "./bot.js";
 import { runCron } from "./cron.js";
 import { tg, webhookSecret } from "./tg.js";
@@ -48,14 +49,22 @@ export default {
       return json(await runCron(env));
     }
 
-    // Статус
+    // Статус. С ?key=<как у /run> — ещё и состояние маршрутов/прокси (без секретов)
     const d = await loadDtek(env).catch((e) => ({ error: String(e) }));
-    return json({
+    const base = {
       bot: "⚡ Svet",
       dtekUpdate: d.fact?.update || null,
+      dataAt: d.factAt ? new Date(d.factAt * 1000).toISOString() : null,
       days: d.fact ? Object.keys(d.fact.data).length : 0,
       error: d.error || null,
-    });
+    };
+    const secret = await webhookSecret(env.BOT_TOKEN || "");
+    if (url.searchParams.get("key") === secret.slice(0, 12)) {
+      base.via = d.session?.via || "direct";
+      base.route = (await getCache(env, "dtek_route"))?.value || null;
+      base.proxy = url.searchParams.has("ping") ? await pingProxy() : { configured: !!(await getCache(env, "proxy")) || !!env.DTEK_PROXY_URL };
+    }
+    return json(base);
   },
 
   async scheduled(event, env, ctx) {
