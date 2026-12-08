@@ -6,23 +6,43 @@ const UA =
 export const DEFAULT_CITY = "м. Одеса";
 
 // Загружает страницу графиков: fact (график), streets (улицы), csrf + cookies для AJAX
-export async function fetchPage() {
+// prevCookies — куки прошлой сессии (в т.ч. Incapsula), чтобы сайт реже считал нас ботом
+export async function fetchPage(prevCookies = "") {
   const res = await fetch(`${BASE}/ua/shutdowns`, {
     headers: {
       "User-Agent": UA,
-      Accept: "text/html,application/xhtml+xml",
-      "Accept-Language": "uk-UA,uk;q=0.9",
+      Accept: "text/html,application/xhtml+xml,application/xml;q=0.9,image/avif,image/webp,*/*;q=0.8",
+      "Accept-Language": "uk-UA,uk;q=0.9,ru;q=0.8,en;q=0.7",
+      "Cache-Control": "no-cache",
+      "Upgrade-Insecure-Requests": "1",
+      "Sec-Fetch-Dest": "document",
+      "Sec-Fetch-Mode": "navigate",
+      "Sec-Fetch-Site": "none",
+      ...(prevCookies ? { Cookie: prevCookies } : {}),
     },
   });
   if (!res.ok) throw new Error(`DTEK page HTTP ${res.status}`);
   const html = await res.text();
   const fact = extractJson(html, "DisconSchedule.fact");
-  if (!fact || !fact.data) throw new Error("DTEK: DisconSchedule.fact не найден");
+  if (!fact || !fact.data) {
+    if (/_Incapsula_Resource|Incapsula incident/i.test(html)) throw new Error("DTEK: сайт заблокировал запрос (Incapsula)");
+    throw new Error("DTEK: DisconSchedule.fact не найден");
+  }
   const streets = extractJson(html, "DisconSchedule.streets");
   const m = html.match(/<meta\s+name="csrf-token"\s+content="([^"]+)"/i);
   const list = typeof res.headers.getSetCookie === "function" ? res.headers.getSetCookie() : [res.headers.get("set-cookie") || ""];
-  const cookies = list.map((c) => c.split(";")[0]).filter(Boolean).join("; ");
+  const cookies = mergeCookies(prevCookies, list.map((c) => c.split(";")[0]).filter(Boolean));
   return { fact, streets, session: { csrf: m ? m[1] : "", cookies, update: fact.update || "" } };
+}
+
+// Старые куки + новые (новые перекрывают одноимённые)
+function mergeCookies(prev, fresh) {
+  const jar = new Map();
+  for (const c of [...String(prev || "").split(/;\s*/), ...fresh]) {
+    const i = c.indexOf("=");
+    if (i > 0) jar.set(c.slice(0, i).trim(), c.slice(i + 1));
+  }
+  return [...jar].map(([k, v]) => `${k}=${v}`).join("; ");
 }
 
 // Дома улицы: { "3": { sub_type, start_date, end_date, type, sub_type_reason: ["GPV4.2"] }, ... }

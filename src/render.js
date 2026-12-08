@@ -8,6 +8,10 @@ export const addrShort = (a) => `${esc(short(a.street))}, ${esc(a.house)}`;
 export const groupsText = (a) => (a.groups.length ? a.groups.map(groupLabel).join(", ") : "—");
 export const groupsEmoji = (a) => (a.groups.length ? a.groups.map(groupEmoji).join(", ") : "—");
 
+// Данные старше этого (сек) считаем устаревшими: сайт ДТЕК не отдаёт свежий график
+export const STALE_AFTER = 20 * 60;
+export const staleNote = (factAt) => `<i>⚠️ Данные ДТЕК от ${clock(factAt)} — сайт не отвечает, график мог измениться</i>`;
+
 export function dur(min) {
   const h = Math.floor(min / 60), m = min % 60;
   if (!h) return `${m} мин`;
@@ -65,7 +69,7 @@ export function renderGraph(a, fact, dayIndex = 0, factAt = null) {
     if (!lines.length) out.push(`<b>Без света ${day} — нет</b> 🎉`);
     else out.push(`<b>Без света ${day}</b>${offMin ? ` · ${dur(offMin)}` : ""}`, "", ...lines);
   });
-  if (factAt && t - factAt > 3600) out.push("", `<i>Данные ДТЕК от ${clock(factAt)}, сайт не отвечает</i>`);
+  if (factAt && t - factAt > STALE_AFTER) out.push("", staleNote(factAt));
   return out.join("\n");
 }
 
