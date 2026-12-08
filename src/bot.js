@@ -2,12 +2,12 @@
 import { send, edit, tg, esc, inline, NO_KB, ADD_KB } from "./tg.js";
 import {
   getUser, upsertUser, setState, updateUser, listAddresses, getAddress, addAddress, deleteAddress,
-  loadDtek, getCache, setCache, setWatch,
+  loadDtek, getCache, setCache, setWatch, dtekStats, now,
 } from "./db.js";
 import { fetchHouses, DEFAULT_CITY } from "./dtek.js";
 import { search } from "./fuzzy.js";
 import { renderGraph, graphButtons, addrShort, groupsEmoji, queuePrompt, queueButtons } from "./render.js";
-import { groupLabel, groupEmoji } from "./schedule.js";
+import { groupLabel, groupEmoji, clock } from "./schedule.js";
 
 const HELLO =
   "⚡ <b>Свет</b>\nПредупреждаю об отключениях света по твоим адресам в Одессе и области.\n\n" +
@@ -49,6 +49,7 @@ export async function handleUpdate(env, update) {
   if (cmd === "/add" || cmd === "➕ Добавить адрес") return startAdd(env, chatId);
   if (cmd === "/settings" || cmd === "🔔 Уведомления") return showSettings(env, chatId);
   if (cmd === "/help") return send(env, chatId, HELP, NO_KB);
+  if (cmd === "/status" && isAdmin(env, chatId)) return showStatus(env, chatId);
 
   if (msg.location && (!user.state || user.state === "add_street")) return onLocation(env, chatId, msg.location);
 
@@ -62,12 +63,40 @@ export async function handleUpdate(env, update) {
   return send(env, chatId, "Не понял. Открой <b>Меню</b> слева внизу", NO_KB);
 }
 
+// ───────── Админ: состояние связи с ДТЕК (не навязчиво — только по запросу) ─────────
+const isAdmin = (env, chatId) => !!env.ADMIN_ID && String(chatId) === String(env.ADMIN_ID);
+
+// График + для админа тихая строка внизу, если данные идут через прокси
+function graphText(env, chatId, a, d, day) {
+  const text = renderGraph(a, d.fact, day, d.factAt);
+  if (!isAdmin(env, chatId) || d.session?.via !== "proxy") return text;
+  return `${text}\n\n<i>🔀 через прокси Google · данные ${clock(d.factAt)}</i>`;
+}
+
+async function showStatus(env, chatId) {
+  const d = await loadDtek(env);
+  const [route, stats, err] = await Promise.all([getCache(env, "dtek_route"), dtekStats(env), getCache(env, "dtek_err")]);
+  const via = d.session?.via === "proxy" ? "🔀 через прокси Google" : "🟢 напрямую";
+  const since = d.session?.via === "proxy" && route?.value?.since ? ` · с ${clock(route.value.since)}` : "";
+  const age = Math.round((now() - d.factAt) / 60);
+  const lines = [
+    "<b>Связь с ДТЕК</b>",
+    "",
+    `${via}${since}`,
+    `График: данные ${clock(d.factAt)} (${age ? `${age} мин назад` : "только что"}) · версия ДТЕК ${esc(d.fact?.update || "—")}`,
+    `Не пустили сегодня: напрямую ${stats.direct || 0} · через прокси ${stats.proxy || 0}`,
+  ];
+  if (err?.value) lines.push("", `🛑 Сейчас не получается с ${clock(err.value.since)}`);
+  if (stats.last) lines.push("", `<i>Последняя ошибка ${clock(stats.last.at)}:</i>`, `<code>${esc(stats.last.error)}</code>`);
+  return send(env, chatId, lines.join("\n"), NO_KB);
+}
+
 // ───────── График ─────────
 async function showGraphs(env, chatId) {
   const list = await listAddresses(env, chatId);
   if (!list.length) return send(env, chatId, "Адресов пока нет. Добавь первый: /add", NO_KB);
   const d = await loadDtek(env);
-  for (const a of list) await send(env, chatId, renderGraph(a, d.fact, 0, d.factAt), inline(graphButtons(a, 0)));
+  for (const a of list) await send(env, chatId, graphText(env, chatId, a, d, 0), inline(graphButtons(a, 0)));
 }
 
 // ───────── Адреса ─────────
@@ -211,7 +240,7 @@ async function finishAdd(env, chatId, data, name) {
   await send(env, chatId, `✓ Адрес «${esc(clean)}» добавлен`, NO_KB);
   const a = await getAddress(env, chatId, id);
   const d = await loadDtek(env);
-  return send(env, chatId, renderGraph(a, d.fact, 0, d.factAt), inline(graphButtons(a, 0)));
+  return send(env, chatId, graphText(env, chatId, a, d, 0), inline(graphButtons(a, 0)));
 }
 
 async function updateName(env, chatId, id, name) {
@@ -313,7 +342,7 @@ async function onCallback(env, cq) {
       a = await getAddress(env, chatId, a.id);
       if (a3 === "c") return showAddressCard(env, chatId, mid, a);
       const d = await loadDtek(env);
-      return edit(env, chatId, mid, renderGraph(a, d.fact, 0, d.factAt), inline(graphButtons(a, 0)));
+      return edit(env, chatId, mid, graphText(env, chatId, a, d, 0), inline(graphButtons(a, 0)));
     }
     case "nm":
       if (user.state !== "add_name") return;
@@ -324,7 +353,7 @@ async function onCallback(env, cq) {
       if (!a) return send(env, chatId, "Адрес не найден");
       const d = await loadDtek(env);
       const day = Number(a2) || 0;
-      const text = renderGraph(a, d.fact, day, d.factAt);
+      const text = graphText(env, chatId, a, d, day);
       // gn — из карточки адреса (новое сообщение), g — переключение дня в графике
       if (cmd === "gn") return send(env, chatId, text, inline(graphButtons(a, day)));
       return edit(env, chatId, mid, text, inline(graphButtons(a, day)));

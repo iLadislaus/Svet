@@ -105,13 +105,32 @@ export async function loadDtek(env, maxAge = 540) {
       return { fact: page.fact, session: page.session, streets: st || page.streets, fresh: true, prevFact: fact?.value, factAt: now(), via };
     } catch (e) {
       console.error(`DTEK fetch failed (${via})`, e);
-      errors.push(`${ROUTE_NAME[via]}: ${String(e && e.message ? e.message : e).slice(0, 200)}`);
+      const msg = String(e && e.message ? e.message : e).slice(0, 200);
+      errors.push(`${ROUTE_NAME[via]}: ${msg}`);
+      await countFailure(env, via, msg).catch(() => {});
     }
   }
   const error = errors.join("; ") + (hasProxy() ? "" : " · прокси не настроен");
   await setCache(env, "dtek_err", { since: err?.value?.since || now(), last: now(), error }).catch(() => {});
   if (fact) return stale({ error });
   throw new Error(error);
+}
+
+// 📈 Счётчик неудачных запросов к ДТЕК за сегодня (для /status админа)
+const kyivDay = (ts) => new Intl.DateTimeFormat("en-CA", { timeZone: "Europe/Kyiv" }).format(new Date(ts * 1000));
+
+async function countFailure(env, via, error) {
+  const day = kyivDay(now());
+  const cur = (await getCache(env, "dtek_stats"))?.value;
+  const st = cur && cur.day === day ? cur : { day, direct: 0, proxy: 0 };
+  st[via] = (st[via] || 0) + 1;
+  st.last = { via, error, at: now() };
+  await setCache(env, "dtek_stats", st);
+}
+
+export async function dtekStats(env) {
+  const cur = (await getCache(env, "dtek_stats"))?.value;
+  return cur && cur.day === kyivDay(now()) ? cur : { direct: 0, proxy: 0 };
 }
 
 export async function getUser(env, chatId) {
