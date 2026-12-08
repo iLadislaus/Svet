@@ -12,7 +12,8 @@ Telegram-бот: следит за графиками и авариями ДТЕ
 
 ## Устройство
 - Cloudflare Worker `svet`, D1 `svet` (binding `DB`), cron каждые 5 минут
-- Данные: страница `dtek-oem.com.ua/ua/shutdowns` (`DisconSchedule.fact`, `DisconSchedule.streets`) и AJAX `getHomeNum` (дома улицы, очередь, текущее отключение). Сайт запрашивается не чаще раза в ~10 минут.
+- Данные: страница `dtek-oem.com.ua/ua/shutdowns` (`DisconSchedule.fact`, `DisconSchedule.streets`) и AJAX `getHomeNum` (дома улицы, очередь, текущее отключение). Сайт запрашивается не чаще раза в ~10 минут. Если ДТЕК блокирует Cloudflare — запасной маршрут через прокси на Google Apps Script (`apps-script/`).
+- Если свежих данных нет больше 20 минут — бот предупреждает всех (🛑) и сообщает, когда связь восстановится (✅)
 - Геопозиция → адрес: OpenStreetMap Nominatim
 
 | Файл | Что внутри |
@@ -26,6 +27,7 @@ Telegram-бот: следит за графиками и авариями ДТЕ
 | `src/render.js` | Текст графика |
 | `src/db.js` | Схема D1 и запросы |
 | `src/tg.js` | Telegram API, клавиатуры |
+| `apps-script/` | Прокси к ДТЕК на Google Apps Script — установка в `apps-script/README.md` |
 
 ## Настройка
 1. Секрет `BOT_TOKEN` (токен от @BotFather) в настройках воркера.

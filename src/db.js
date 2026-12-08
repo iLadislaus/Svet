@@ -1,5 +1,5 @@
 // 🗄️ D1: пользователи, адреса, кэш, отправленные уведомления
-import { fetchPage } from "./dtek.js";
+import { fetchPage, setProxy, hasProxy } from "./dtek.js";
 
 const SCHEMA = [
   `CREATE TABLE IF NOT EXISTS users (
@@ -61,34 +61,57 @@ export async function setCache(env, key, value) {
 }
 
 // Свежие данные ДТЕК (кэш до maxAge секунд), с запасным старым кэшем при ошибке.
+// Маршруты: напрямую и через прокси Apps Script. Если прямой запрос не прошёл, а прокси сработал —
+// следующие 30 мин ходим сразу через прокси, потом снова пробуем напрямую.
 // Ошибки копятся в кэше "dtek_err" ({ since, last, error }) — cron по нему предупреждает о старых данных.
-const RETRY_AFTER = 120; // при ошибке не долбим сайт чаще раза в 2 мин (иначе блокирует сильнее)
+const RETRY_AFTER = 120;     // при ошибке не долбим сайт чаще раза в 2 мин (иначе блокирует сильнее)
+const PROXY_STICKY = 30 * 60; // сколько держимся за прокси после блокировки прямого маршрута
+const ROUTE_NAME = { direct: "напрямую", proxy: "через прокси" };
+
+// Прокси: секреты воркера DTEK_PROXY_URL / DTEK_PROXY_KEY или запись "proxy" в кэше D1
+async function proxyConfig(env) {
+  if (env.DTEK_PROXY_URL && env.DTEK_PROXY_KEY) return { url: env.DTEK_PROXY_URL, key: env.DTEK_PROXY_KEY };
+  return (await getCache(env, "proxy"))?.value || null;
+}
 
 export async function loadDtek(env, maxAge = 540) {
-  const [fact, session, streets, err] = await Promise.all([
+  const [fact, session, streets, err, route, proxy] = await Promise.all([
     getCache(env, "fact"), getCache(env, "session"), getCache(env, "streets"), getCache(env, "dtek_err"),
+    getCache(env, "dtek_route"), proxyConfig(env),
   ]);
+  setProxy(proxy);
   const stale = (extra = {}) => ({ fact: fact.value, session: session?.value, streets: streets?.value, fresh: false, factAt: fact.at, ...extra });
   if (fact && session && streets && now() - fact.at < maxAge) return stale();
   if (fact && err && now() - err.value.last < RETRY_AFTER && maxAge > 0) return stale({ error: err.value.error });
-  try {
-    const page = await fetchPage(session?.value?.cookies || "");
-    await setCache(env, "fact", page.fact);
-    await setCache(env, "session", page.session);
-    if (err) await env.DB.prepare("DELETE FROM cache WHERE key = 'dtek_err'").run();
-    let st = streets?.value;
-    if (page.streets && (!streets || now() - streets.at > 6 * 3600)) {
-      st = page.streets;
-      await setCache(env, "streets", st);
+
+  const sticky = hasProxy() && route?.value?.via === "proxy" && now() < route.value.until;
+  const order = !hasProxy() ? ["direct"] : sticky ? ["proxy", "direct"] : ["direct", "proxy"];
+  const errors = [];
+  for (const via of order) {
+    try {
+      const prevCookies = session?.value?.via === via || (!session?.value?.via && via === "direct") ? session?.value?.cookies || "" : "";
+      const page = await fetchPage(prevCookies, via);
+      await setCache(env, "fact", page.fact);
+      await setCache(env, "session", page.session);
+      if (err) await env.DB.prepare("DELETE FROM cache WHERE key = 'dtek_err'").run();
+      // since сохраняется, пока прямой маршрут не заработает — чтобы админ получил одно сообщение на всю блокировку
+      if (via === "proxy" && !sticky) await setCache(env, "dtek_route", { via: "proxy", since: route?.value?.since || now(), until: now() + PROXY_STICKY, reason: errors.join("; ") });
+      if (via === "direct" && route) await env.DB.prepare("DELETE FROM cache WHERE key = 'dtek_route'").run();
+      let st = streets?.value;
+      if (page.streets && (!streets || now() - streets.at > 6 * 3600)) {
+        st = page.streets;
+        await setCache(env, "streets", st);
+      }
+      return { fact: page.fact, session: page.session, streets: st || page.streets, fresh: true, prevFact: fact?.value, factAt: now(), via };
+    } catch (e) {
+      console.error(`DTEK fetch failed (${via})`, e);
+      errors.push(`${ROUTE_NAME[via]}: ${String(e && e.message ? e.message : e).slice(0, 200)}`);
     }
-    return { fact: page.fact, session: page.session, streets: st || page.streets, fresh: true, prevFact: fact?.value, factAt: now() };
-  } catch (e) {
-    console.error("DTEK fetch failed", e);
-    const error = String(e && e.message ? e.message : e).slice(0, 300);
-    await setCache(env, "dtek_err", { since: err?.value?.since || now(), last: now(), error }).catch(() => {});
-    if (fact) return stale({ error });
-    throw e;
   }
+  const error = errors.join("; ") + (hasProxy() ? "" : " · прокси не настроен");
+  await setCache(env, "dtek_err", { since: err?.value?.since || now(), last: now(), error }).catch(() => {});
+  if (fact) return stale({ error });
+  throw new Error(error);
 }
 
 export async function getUser(env, chatId) {
