@@ -60,16 +60,22 @@ export async function setCache(env, key, value) {
   ).bind(key, JSON.stringify(value), now()).run();
 }
 
-// Свежие данные ДТЕК (кэш до maxAge секунд), с запасным старым кэшем при ошибке
+// Свежие данные ДТЕК (кэш до maxAge секунд), с запасным старым кэшем при ошибке.
+// Ошибки копятся в кэше "dtek_err" ({ since, last, error }) — cron по нему предупреждает о старых данных.
+const RETRY_AFTER = 120; // при ошибке не долбим сайт чаще раза в 2 мин (иначе блокирует сильнее)
+
 export async function loadDtek(env, maxAge = 540) {
-  const [fact, session, streets] = await Promise.all([getCache(env, "fact"), getCache(env, "session"), getCache(env, "streets")]);
-  if (fact && session && streets && now() - fact.at < maxAge) {
-    return { fact: fact.value, session: session.value, streets: streets.value, fresh: false, factAt: fact.at };
-  }
+  const [fact, session, streets, err] = await Promise.all([
+    getCache(env, "fact"), getCache(env, "session"), getCache(env, "streets"), getCache(env, "dtek_err"),
+  ]);
+  const stale = (extra = {}) => ({ fact: fact.value, session: session?.value, streets: streets?.value, fresh: false, factAt: fact.at, ...extra });
+  if (fact && session && streets && now() - fact.at < maxAge) return stale();
+  if (fact && err && now() - err.value.last < RETRY_AFTER && maxAge > 0) return stale({ error: err.value.error });
   try {
-    const page = await fetchPage();
+    const page = await fetchPage(session?.value?.cookies || "");
     await setCache(env, "fact", page.fact);
     await setCache(env, "session", page.session);
+    if (err) await env.DB.prepare("DELETE FROM cache WHERE key = 'dtek_err'").run();
     let st = streets?.value;
     if (page.streets && (!streets || now() - streets.at > 6 * 3600)) {
       st = page.streets;
@@ -78,7 +84,9 @@ export async function loadDtek(env, maxAge = 540) {
     return { fact: page.fact, session: page.session, streets: st || page.streets, fresh: true, prevFact: fact?.value, factAt: now() };
   } catch (e) {
     console.error("DTEK fetch failed", e);
-    if (fact) return { fact: fact.value, session: session?.value, streets: streets?.value, fresh: false, factAt: fact.at, error: String(e) };
+    const error = String(e && e.message ? e.message : e).slice(0, 300);
+    await setCache(env, "dtek_err", { since: err?.value?.since || now(), last: now(), error }).catch(() => {});
+    if (fact) return stale({ error });
     throw e;
   }
 }

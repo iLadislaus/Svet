@@ -14,3 +14,7 @@ database_id = "c0faa0d8-6aee-4893-8672-84714be7d074"
 
 [observability]
 enabled = true
+
+# 👤 Админ: в предупреждении о недоступности ДТЕК видит текст ошибки
+[vars]
+ADMIN_ID = "9272044248"

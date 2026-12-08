@@ -2,7 +2,7 @@
 import { ensureSchema, loadDtek, allAddressesWithUsers, getCache, setCache, markSent, now } from "./db.js";
 import { fetchHouses } from "./dtek.js";
 import { timeline, events, clock, hashDay, dayKeys, groupLabel, groupEmoji, qEmoji } from "./schedule.js";
-import { graphButtons, daySummary, dur } from "./render.js";
+import { graphButtons, daySummary, dur, STALE_AFTER, staleNote } from "./render.js";
 import { send, esc, inline } from "./tg.js";
 
 const WINDOW = 6 * 60; // окно срабатывания (сек) — чуть больше шага cron
@@ -31,8 +31,28 @@ export async function runCron(env) {
     out.sent++;
   };
 
-  // 📅 Изменения графика (только когда скачали свежие данные)
-  if (d.fresh) {
+  // 🛑 Сайт ДТЕК не отдаёт свежий график — предупреждаем один раз и сообщаем, когда починится
+  const staleFor = t - d.factAt;
+  const chats = new Map(addrs.map((a) => [a.chat_id, a]));
+  const admin = String(env.ADMIN_ID || "");
+  const errInfo = (chat) => (String(chat) === admin && d.error ? `\n\n<code>${esc(d.error)}</code>` : "");
+  const staleState = (await getCache(env, "stale_alert"))?.value || null;
+  if (staleFor > STALE_AFTER) {
+    for (const a of chats.values()) {
+      await notify(a, `stale|${d.factAt}`,
+        `🛑 <b>Не могу получить график ДТЕК</b>\n\nПоследние данные — от ${clock(d.factAt)}. Сайт ДТЕК не отвечает или блокирует бота, поэтому изменения графика и предупреждения могут не прийти или быть неточными. Сверяйся с ДТЕК.\n\n<i>Сообщу, когда связь восстановится.</i>${errInfo(a.chat_id)}`);
+    }
+    if (!staleState) await setCache(env, "stale_alert", { factAt: d.factAt });
+  } else if (staleState) {
+    for (const a of chats.values()) {
+      await notify(a, `unstale|${staleState.factAt}`, `✅ <b>Связь с ДТЕК восстановлена</b>\n\nГрафик снова актуальный. Если он изменился — пришлю отдельно.`);
+    }
+    await env.DB.prepare("DELETE FROM cache WHERE key = 'stale_alert'").run();
+  }
+
+  // 📅 Изменения графика: сравниваем хэши с прошлой проверкой при любых новых данных
+  // (данные мог скачать и запрос пользователя, поэтому от d.fresh не зависим)
+  {
     const changed = new Map(); // `${day}|${group}` → "changed" | "new"
     const groups = [1, 2, 3, 4, 5, 6].flatMap((n) => [`GPV${n}.1`, `GPV${n}.2`]);
     const prevHashes = (await getCache(env, "hashes"))?.value || null;
@@ -48,7 +68,7 @@ export async function runCron(env) {
         if (!prev && day > Number(d.fact.today)) changed.set(`${day}|${g}`, "new");
       }
     }
-    await setCache(env, "hashes", hashes);
+    if (JSON.stringify(hashes) !== JSON.stringify(prevHashes)) await setCache(env, "hashes", hashes);
 
     for (const a of addrs) {
       if (!a.notify_changes) continue;
@@ -57,13 +77,17 @@ export async function runCron(env) {
         if (!hit) continue;
         const dayIndex = day > Number(d.fact.today) ? 1 : 0;
         const what = hit === "new" ? "появился график на завтра" : `график на ${dayIndex ? "завтра" : "сегодня"} изменился`;
-        const key = `chg|${a.id}|${day}|${a.groups.map((g) => hashes[`${day}|${g}`]).join(",")}`;
+        // версия ДТЕК в ключе: если график вернулся к прежнему варианту (A→B→A), это тоже уведомление
+        const key = `chg|${a.id}|${day}|${d.fact.update || ""}|${a.groups.map((g) => hashes[`${day}|${g}`]).join(",")}`;
         await notify(a, key, `📅 <b>${esc(a.name)}</b> — ${what}\n\n${daySummary(a, d.fact, day)}`, inline(graphButtons(a, dayIndex)));
       }
     }
 
-    // 🚨 Аварийные и текущие отключения по домам
-    if (d.session) {
+  }
+
+  // 🚨 Аварийные и текущие отключения по домам (только при свежей сессии с сайтом)
+  if (d.fresh && d.session) {
+    {
       const streets = new Map();
       for (const a of addrs) {
         const k = `${a.city}|${a.street}`;
@@ -153,6 +177,7 @@ export async function runCron(env) {
       } else {
         text = `💡 <b>${esc(a.name)}</b> — свет включат в ${clock(ev.t)}\n\n<i>${q} · через ${mins} мин</i>`;
       }
+      if (staleFor > STALE_AFTER) text += `\n\n${staleNote(d.factAt)}`;
       await notify(a, key, text);
     }
   }
