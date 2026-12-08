@@ -50,12 +50,14 @@ export async function runCron(env) {
     await env.DB.prepare("DELETE FROM cache WHERE key = 'stale_alert'").run();
   }
 
-  // 🔀 Админу: ДТЕК блокирует прямые запросы, работаем через прокси (один раз на каждое переключение)
-  if (d.session?.via === "proxy" && admin && chats.has(Number(admin))) { // данные мог скачать и запрос пользователя
+  // 🔀 Админу: ДТЕК блокирует прямые запросы, работаем через прокси.
+  // Не чаще раза в сутки: ДТЕК пускает через раз, и каждое «снова заблокировал» — не новость.
+  if (d.session?.via === "proxy" && admin && chats.has(Number(admin))) {
     const route = (await getCache(env, "dtek_route"))?.value;
     if (route?.reason) {
-      await notify(chats.get(Number(admin)), `proxy|${route.since}`,
-        `🔀 <b>ДТЕК не пускает бота напрямую</b> — график беру через прокси Google.\n\n<code>${esc(route.reason)}</code>`);
+      const today = new Intl.DateTimeFormat("en-CA", { timeZone: "Europe/Kyiv" }).format(new Date(t * 1000));
+      await notify(chats.get(Number(admin)), `proxy|${today}`,
+        `🔀 <b>ДТЕК не пускает бота напрямую</b> — график беру через прокси Google.\n\n<i>Сегодня больше об этом не напишу.</i>\n\n<code>${esc(route.reason)}</code>`);
     }
   }
 
