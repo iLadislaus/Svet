@@ -51,7 +51,7 @@ export async function runCron(env) {
   }
 
   // 🔀 Админу: ДТЕК блокирует прямые запросы, работаем через прокси (один раз на каждое переключение)
-  if (d.fresh && d.via === "proxy" && admin && chats.has(Number(admin))) {
+  if (d.session?.via === "proxy" && admin && chats.has(Number(admin))) { // данные мог скачать и запрос пользователя
     const route = (await getCache(env, "dtek_route"))?.value;
     if (route?.reason) {
       await notify(chats.get(Number(admin)), `proxy|${route.since}`,
