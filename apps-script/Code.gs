@@ -91,7 +91,8 @@ function safeEqual_(a, b) {
 function testDtek() {
   const res = fetchPage_('');
   const text = res.getContentText('UTF-8');
+  const ok = text.indexOf('DisconSchedule.fact') >= 0;
+  // скрипт Incapsula есть и на обычной странице — блокировка только если графика нет
   Logger.log('HTTP ' + res.getResponseCode() + ', размер ' + text.length +
-    ', график ' + (text.indexOf('DisconSchedule.fact') >= 0 ? 'ЕСТЬ ✅' : 'НЕТ ❌') +
-    (/_Incapsula_Resource/.test(text) ? ' — блокировка Incapsula' : ''));
+    ', график ' + (ok ? 'ЕСТЬ ✅' : 'НЕТ ❌' + (/_Incapsula_Resource/.test(text) ? ' — блокировка Incapsula' : '')));
 }

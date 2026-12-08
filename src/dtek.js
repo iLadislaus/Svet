@@ -27,7 +27,7 @@ export async function fetchPage(prevCookies = "", via = "direct") {
     ? await proxyCall({ action: "page", cookies: prevCookies })
     : await directPage(prevCookies);
   const html = r.body;
-  if (r.status !== 200) throw new Error(`HTTP ${r.status}${isBlocked(html) ? " (блокировка Incapsula)" : ""}`);
+  if (r.status !== 200) throw new Error(`HTTP ${r.status}${!html.includes("DisconSchedule.fact") && isBlocked(html) ? " (блокировка Incapsula)" : ""}`);
   const fact = extractJson(html, "DisconSchedule.fact");
   if (!fact || !fact.data) throw new Error(isBlocked(html) ? "блокировка Incapsula" : "DisconSchedule.fact не найден");
   const streets = extractJson(html, "DisconSchedule.streets");
@@ -78,7 +78,8 @@ export async function pingProxy() {
   if (!PROXY) return { configured: false };
   try {
     const r = await proxyCall({ action: "page", cookies: "" });
-    return { configured: true, status: r.status, blocked: isBlocked(r.body), hasFact: r.body.includes("DisconSchedule.fact") };
+    const hasFact = r.body.includes("DisconSchedule.fact");
+    return { configured: true, status: r.status, hasFact, blocked: !hasFact && isBlocked(r.body) };
   } catch (e) {
     return { configured: true, error: String(e.message || e) };
   }
