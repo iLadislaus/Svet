@@ -142,7 +142,7 @@ export async function runCron(env) {
             const upd = prev ? " (обновлено)" : "";
             await notify(a, `out|${a.id}|${cur}`, `${kind.icon} <b>${esc(a.name)}</b> — ${kind.text}${upd}\n\n<i>${q}${range}</i>`);
           } else {
-            await notify(a, `outend|${a.id}|${prev}`, `💡 <b>${esc(a.name)}</b> — свет должен быть\n\n<i>${q} · отключение по данным ДТЕК закончилось</i>`);
+            await notify(a, `outend|${a.id}|${prev}`, outageEndText(a, q, prev, d.fact, t));
           }
         }
       }
@@ -185,6 +185,31 @@ export async function runCron(env) {
   // 🧹 Чистка старых отметок
   await env.DB.prepare("DELETE FROM sent WHERE created_at < ?").bind(t - 4 * 86400).run();
   return out;
+}
+
+// Конец отключения: говорим, какое именно закончилось и что дальше по графику,
+// чтобы «закончилось» не читалось как «на сегодня отключений больше нет»
+export function outageEndText(a, q, prev, fact, t) {
+  const head = `<b>${esc(a.name)}</b>`;
+  const from = dtekTime(prev.split("|")[1], t);
+  const what = `отключение${from ? `, начавшееся в ${from.label},` : ""} закончилось`;
+  const soon = t + 10 * 60; // ДТЕК может снять отметку чуть раньше конца слота
+  const tomorrow = dayKeys(fact).find((k) => k > Number(fact.today));
+  const at = (ts) => `${tomorrow && ts >= tomorrow ? "завтра " : ""}${clock(ts)}`;
+
+  const tls = a.groups.map((g) => timeline(fact, g));
+  // по графику света ещё нет — не обещаем, что он есть
+  const offNow = tls.find((tl) => tl.some((x) => x.t <= soon && soon < x.t + 1800 && x.s === "off"));
+  if (offNow) {
+    const on = events(offNow).find((e) => e.kind === "on" && e.t > soon);
+    return `🟡 ${head} — ДТЕК снял отметку об отключении\n\n<i>${q} · но по графику света нет${on ? ` до ${at(on.t)}` : ""}</i>`;
+  }
+
+  const next = tls.flatMap(events).filter((e) => e.kind === "off" && e.t > t).sort((x, y) => x.t - y.t)[0];
+  const then = !next
+    ? "По графику отключений больше нет"
+    : `${next.maybe ? "Возможно следующее" : "Следующее по графику"}: ${at(next.t)}${next.until ? ` – ${clock(next.until)}` : ""}`;
+  return `💡 ${head} — свет должен быть\n\n<i>${q} · ${what}</i>\n\n${then}`;
 }
 
 // Тип отключения по тексту ДТЕК
